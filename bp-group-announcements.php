@@ -3,11 +3,11 @@
 /**
  * Bootstrap the BP_Group_Announcements extension
  */
-function bpga_bootstrap() {
-	bp_register_group_extension( 'BP_Group_Announcements' );
+function bpga_bootstrap()
+{
+  bp_register_group_extension('BP_Group_Announcements');
 }
-add_action( 'bp_init', 'bpga_bootstrap' );
-
+add_action('bp_init', 'bpga_bootstrap');
 
 /**
  * Implementation of BP_Group_Extension
@@ -16,297 +16,356 @@ add_action( 'bp_init', 'bpga_bootstrap' );
  *
  * @since 1.0
  */
-class BP_Group_Announcements extends BP_Group_Extension {
+class BP_Group_Announcements extends BP_Group_Extension
+{
+  var $enable_create_step = false;
+  var $enable_nav_item = false;
+  var $enable_edit_item = true;
 
-	var $enable_create_step = false;
-	var $enable_nav_item = true;
-	var $enable_edit_item = false;
+  /**
+   * Constructor
+   *
+   * @since 1.0
+   * */
+  public function __construct()
+  {
+    // localization
+    $this->localization();
 
-	/**
-	 * Constructor
-	 *
-	 * @since 1.0
-	 * */
-	public function __construct() {
-		// localization
-		$this->localization();
+    // extension variables
+    $this->name = __('Announcements', 'bpga');
+    $this->slug = bpga_get_slug();
 
-		// extension variables
-		$this->name = __( 'Announcements', 'bpga' );
-		$this->slug = bpga_get_slug();
+    $this->nav_item_position = 13;
 
-		$this->nav_item_position = 13;
+    // Make sure that only announcements show up on that page
+    add_filter('bp_ajax_querystring', [$this, 'filter_querystring'], 9999);
 
-		// Disable the activity update form on the group home page. Props r-a-y
-		add_action( 'bp_before_group_activity_post_form', function() { ob_start(); }, 9999 );
-		add_action( 'bp_after_group_activity_post_form',  function() { ob_end_clean(); }, 0 );
+    // disable RBE - we don't support replying to group announcements via email
+    add_filter('bp_rbe_block_activity_item', [$this, 'disable_rbe'], 20, 2);
 
-		// Because this isn't the group home page, we have to ensure
-		// that 'groups' is passed as the object type with the post form
-		add_action( 'bp_activity_post_form_options', array( $this, 'object_input' ) );
+    // disable activity commenting on group announcements
+    add_filter('bp_activity_can_comment', [$this, 'disable_activity_comments']);
 
-		// In the activity directory post form, there is a dropdown menu allowing
-		// users to select the group to post their update in
-		//
-		// We don't want non-admins to be able to post in groups, so we blank out the
-		// groups by returning false in bp_has_groups()
-		add_action( 'bp_before_activity_post_form', array( $this, 'remove_groups' ) );
-		add_action( 'bp_after_activity_post_form',  array( $this, 'restore_groups' ) );
+    add_action('bp_setup_nav', [$this, 'adjust_group_nav'], 999);
 
-		// Make sure that only announcements show up on that page
-		add_filter( 'bp_ajax_querystring', array( $this, 'filter_querystring' ), 9999 );
+    add_action('bp_actions', [$this, 'redirect_group_home_to_announcements']);
+  }
 
-		// disable RBE - we don't support replying to group announcements via email
-		add_filter( 'bp_rbe_block_activity_item', array( $this, 'disable_rbe' ), 20, 2 );
+  /**
+   * Redirect the default home tab to the Announcements tab when required.
+   */
+  function redirect_group_home_to_announcements()
+  {
+    if (!bp_is_group() || !bp_is_group_home()) {
+      return;
+    }
 
-		// disable activity commenting on group announcements
-		add_filter( 'bp_activity_can_comment', array( $this, 'disable_activity_comments' ) );
+    if (function_exists('bp_is_group_admin_page') && bp_is_group_admin_page()) {
+      return;
+    }
 
-		// Fake BP into thinking this is the group activity tab.
-		add_filter(
-			'bp_is_current_component',
-			function( $is, $component ) {
-				if ( 'activity' !== $component ) {
-					return $is;
-				}
+    if (function_exists('bp_is_group_create') && bp_is_group_create()) {
+      return;
+    }
 
-				remove_filter( 'bp_current_action', array( __CLASS__, 'action_filter_callback' ) );
-				if ( ! bp_is_groups_component() || ! bp_is_current_action( 'announcements' ) ) {
-					return $is;
-				}
-				add_filter( 'bp_current_action', array( __CLASS__, 'action_filter_callback' ) );
+    $group_id = bpga_get_group_id();
+    if (!$group_id || !bpga_is_announcement_only($group_id) || bpga_can_post_group_announcements()) {
+      return;
+    }
 
-				return true;
-			},
-			10,
-			2
-		);
+    $group = groups_get_current_group();
+    if (empty($group->id)) {
+      return;
+    }
 
-		// Fake BP into thinking that this is the activity directory, for AJAX.
-		add_filter( 'bp_current_action', array( __CLASS__, 'action_filter_callback' ) );
-	}
+    bp_core_redirect(trailingslashit(bp_get_group_permalink($group) . bpga_get_slug()));
+  }
 
-	/**
-	 * Action filter callback.
-	 */
-	public static function action_filter_callback( $action ) {
-		remove_filter( 'bp_current_action', array( __CLASS__, 'action_filter_callback' ) );
+  /**
+   * Remove or hide group home nav
+   */
+  function adjust_group_nav()
+  {
+    $group = groups_get_current_group();
+    if (empty($group) || empty($group->slug)) {
+      $this->enable_nav_item = false;
+      return;
+    }
 
-		if ( ! bp_is_groups_component() || ! bp_is_current_action( 'announcements' ) ) {
-			return $action;
-		}
+    $is_announcement_only = bpga_is_announcement_only($group->id);
+    $this->enable_nav_item = $is_announcement_only;
 
-		if ( ! wp_doing_ajax() ) {
-			return $action;
-		}
+    if ($is_announcement_only) {
+      if (!bpga_can_post_group_announcements()) {
+        //annoucent channel (but not admin)... remove home
+        bp_core_remove_subnav_item($group->slug, 'home');
+      }
+      return;
+    }
 
-		$db = debug_backtrace();
-		$is = false;
-		foreach ( $db as $_db ) {
-			if ( 'bp_nouveau_ajax_post_update' === $_db['function'] ) {
-				$is = true;
-				break;
-			}
-		}
+    bp_core_remove_subnav_item($group->slug, bpga_get_slug());
+  }
 
-		if ( $is ) {
-			return '';
-		}
+  /**
+   * Render the Manage -> Announcements settings screen.
+   *
+   * @param int|null $group_id Group ID.
+   * @return void
+   */
+  public function edit_screen($group_id = null)
+  {
+    if (!bp_is_group_admin_screen($this->slug)) {
+      return;
+    }
 
-		return $action;
-	}
+    $group_id = bp_get_current_group_id();
+    if (empty($group_id)) {
+      return;
+    }
+    ?>
+		<h2><?php esc_html_e('Announcements settings', 'bpga'); ?></h2>
+		<?php
+  $this->render_settings_field($group_id);
 
-	/**
-	 * Display the content of the Announcements tab
-	 *
-	 * @since 1.0
-	 *
-	 * @param int $group_id Available only on BP 2.2+.
-	 */
-	public function display( $group_id = null ) {
+  wp_nonce_field('groups_edit_save_' . $this->slug);
+  ?>
+		<p>
+			<input type="submit" name="save" value="<?php esc_attr_e('Save', 'bpga'); ?>" class="button-primary" />
+		</p>
+		<?php
+  }
 
-		if ( bp_group_is_admin() || bp_current_user_can( 'bp_moderate' ) ) {
-			$group_role = 'an administrator';
-		} else if ( bp_group_is_mod() ) {
-			$group_role = 'a moderator';
-		}
+  /**
+   * Persist edit screen changes.
+   *
+   * @param int|null $group_id Group ID.
+   * @return void
+   */
+  public function edit_screen_save($group_id = null)
+  {
+    if (!isset($_POST['save'])) {
+      return;
+    }
 
-		?>
+    check_admin_referer('groups_edit_save_' . $this->slug);
 
-		<h3><?php _e( 'Announcements', 'bpga' ) ?></h3>
+    $group_id = bpga_get_group_id($group_id);
 
-		<p><?php _e( 'On this page, you&#8217;ll see announcements that administrators and moderators have left for the group.', 'bpga' ) ?></p>
+    bpga_update_group_announcement_setting($group_id, !empty($_POST['bpga_announcement_only']));
 
-		<?php if ( bpga_can_post_group_announcements() ) : ?>
+    $group = groups_get_current_group();
+    if ((empty($group) || empty($group->id)) && function_exists('groups_get_group')) {
+      $group = groups_get_group($group_id);
+    }
 
-			<?php $group_role = bp_group_is_admin() || bp_current_user_can( 'bp_moderate' ) ? __( 'administrator', 'bpga' ) : __( 'moderator', 'bpga' ) ?>
-			<p><?php printf( __( 'As %1$s in %2$s, you can post announcements to the group&#8217;s activity stream.', 'bpga' ), $group_role, bp_get_group_name() ) ?></p>
+    if (empty($group) || empty($group->id)) {
+      return;
+    }
 
-			<?php bp_locate_template( array( 'activity/post-form.php'), true ) ?>
+    bp_core_add_message(__('Group announcement preferences saved.', 'bpga'));
+    bp_core_redirect(trailingslashit(bp_get_group_permalink($group) . 'admin/' . $this->slug));
+  }
 
-		<?php endif ?>
+  /**
+   * Shared checkbox markup.
+   *
+   * @param int $group_id Group ID.
+   * @return void
+   */
+  protected function render_settings_field($group_id)
+  {
+    $is_enabled = bpga_is_announcement_only($group_id); ?>
+		<p>
+			<label for="bpga-announcement-only">
+				<input type="checkbox" name="bpga_announcement_only" id="bpga-announcement-only" value="1" <?php checked($is_enabled); ?> />
+				<?php esc_html_e('Limit this group to announcements (only admins and moderators can post).', 'bpga'); ?>
+			</label>
+		</p>
+		<p class="description">
+			<?php esc_html_e('Members can still read the activity stream, but only group leaders can add updates.', 'bpga'); ?>
+		</p>
+		<?php
+  }
+
+  /**
+   * Display the content of the Announcements tab
+   *
+   * @since 1.0
+   *
+   * @param int $group_id Available only on BP 2.2+.
+   */
+  public function display($group_id = null)
+  {
+    $group_id = bpga_get_group_id($group_id);
+
+    if (!$group_id || !bpga_is_announcement_only($group_id)) {
+      return;
+    }
+    ?>
+
+		<h3><?php _e('Announcements', 'bpga'); ?></h3>
 
 		<div class="activity single-group">
-			<?php bp_locate_template( array( 'activity/activity-loop.php' ), true ) ?>
+			<?php bp_locate_template(['activity/activity-loop.php'], true); ?>
 		</div>
 
 		<?php
-	}
+  }
 
-	/**
-	 * The post-form template logic won't provide the necessary -object
-	 * -post-in hidden inputs because this is not the group home page. So
-	 * we provide them manually
-	 *
-	 * @since 1.0
-	 */
-	public static function object_input() {
-		if ( bp_is_group() && bp_is_current_action( bpga_get_slug() ) ) {
-			echo '<input type="hidden" id="whats-new-post-object" name="whats-new-post-object" value="groups" />';
-			echo '<input type="hidden" id="whats-new-post-in" name="whats-new-post-in" value="' . bp_get_group_id() . '" />';
-		}
-	}
+  /**
+   * Make sure that the Announcement tab shows only updates
+   *
+   * @since 1.0.1
+   */
+  public static function filter_querystring($qs)
+  {
+    if (bp_is_group() && bp_is_current_action(bpga_get_slug())) {
+      if ('' != $qs) {
+        $qs .= '&';
+      }
+      $qs .= 'type=activity_update&action=activity_update';
+    }
 
-	/**
-	 * Make sure that the Announcement tab shows only updates
-	 *
-	 * @since 1.0.1
-	 */
-	public static function filter_querystring( $qs ) {
-		if ( bp_is_group() && bp_is_current_action( bpga_get_slug() ) ) {
-			if ( '' != $qs ) {
-				$qs .= '&';
-			}
-			$qs .= 'type=activity_update&action=activity_update';
-		}
+    return $qs;
+  }
 
-		return $qs;
-	}
+  /**
+   * Custom textdomain loader.
+   *
+   * Checks WP_LANG_DIR for the .mo file first, then the plugin's language folder.
+   * Allows for a custom language file other than those packaged with the plugin.
+   *
+   * @since 1.0.2
+   *
+   * @uses get_locale() To get the current locale
+   * @uses load_textdomain() Loads a .mo file into WP
+   * @return bool True on success, false on failure
+   */
+  public function localization()
+  {
+    // Use the WP plugin locale filter from load_plugin_textdomain()
+    $locale = apply_filters('plugin_locale', get_locale(), 'bpga');
+    $mofile = sprintf('%1$s-%2$s.mo', 'bpga', $locale);
 
-	/**
-	 * Custom textdomain loader.
-	 *
-	 * Checks WP_LANG_DIR for the .mo file first, then the plugin's language folder.
-	 * Allows for a custom language file other than those packaged with the plugin.
-	 *
-	 * @since 1.0.2
-	 *
-	 * @uses get_locale() To get the current locale
-	 * @uses load_textdomain() Loads a .mo file into WP
-	 * @return bool True on success, false on failure
-	 */
-	public function localization() {
-		// Use the WP plugin locale filter from load_plugin_textdomain()
-		$locale        = apply_filters( 'plugin_locale', get_locale(), 'bpga' );
-		$mofile        = sprintf( '%1$s-%2$s.mo', 'bpga', $locale );
+    $mofile_global = trailingslashit(constant('WP_LANG_DIR')) . $mofile;
+    $mofile_local = trailingslashit(dirname(__FILE__)) . 'languages/' . $mofile;
 
-		$mofile_global = trailingslashit( constant( 'WP_LANG_DIR' ) ) . $mofile;
-		$mofile_local  = trailingslashit( dirname( __FILE__ ) ) . 'languages/' . $mofile;
+    // look in /wp-content/languages/ first
+    if (is_readable($mofile_global)) {
+      return load_textdomain('bpga', $mofile_global);
 
-		// look in /wp-content/languages/ first
-		if ( is_readable( $mofile_global ) ) {
-			return load_textdomain( 'bpga', $mofile_global );
+      // if that doesn't exist, check for bundled language file
+    } elseif (is_readable($mofile_local)) {
+      return load_textdomain('bpga', $mofile_local);
 
-		// if that doesn't exist, check for bundled language file
-		} elseif ( is_readable( $mofile_local ) ) {
-			return load_textdomain( 'bpga', $mofile_local );
+      // no language file exists
+    } else {
+      return false;
+    }
+  }
 
-		// no language file exists
-		} else {
-			return false;
-		}
-	}
+  /**
+   * Return no groups for the logged-in user when on the activity directory's
+   * post form.
+   *
+   * This is done so no groups can be listed under the post form dropdown menu.
+   *
+   * Note: This only occurs for users without the 'bp_moderate' capability.
+   * We don't do checks for group admins or mods as that would be intensive.
+   *
+   * @since 1.0.2
+   *
+   * @uses current_user_can() To see if the current user can do something
+   */
+  public function remove_groups()
+  {
+    if (!bp_current_user_can('bp_moderate')) {
+      add_filter('bp_has_groups', '__return_false', 1, 1);
+    }
+  }
 
-	/**
-	 * Return no groups for the logged-in user when on the activity directory's
-	 * post form.
-	 *
-	 * This is done so no groups can be listed under the post form dropdown menu.
-	 *
-	 * Note: This only occurs for users without the 'bp_moderate' capability.
-	 * We don't do checks for group admins or mods as that would be intensive.
-	 *
-	 * @since 1.0.2
-	 *
-	 * @uses current_user_can() To see if the current user can do something
-	 */
-	public function remove_groups() {
-		if ( ! bp_current_user_can( 'bp_moderate' ) )
-			add_filter( 'bp_has_groups', '__return_false', 1, 1 );
-	}
+  /**
+   * Restore groups for the logged-in user after the activity directory post
+   * form.
+   *
+   * This is to prevent any unintended behavior when returning false for
+   * bp_has_groups().
+   *
+   * Note: We restore groups for users without the 'bp_moderate' capability.
+   *
+   * @since 1.0.2
+   *
+   * @uses current_user_can() To see if the current user can do something
+   * @see BP_Group_Announcements::remove_groups()
+   */
+  public function restore_groups()
+  {
+    if (!bp_current_user_can('bp_moderate')) {
+      remove_filter('bp_has_groups', '__return_false', 1, 1);
+    }
+  }
 
-	/**
-	 * Restore groups for the logged-in user after the activity directory post
-	 * form.
-	 *
-	 * This is to prevent any unintended behavior when returning false for
-	 * bp_has_groups().
-	 *
-	 * Note: We restore groups for users without the 'bp_moderate' capability.
-	 *
-	 * @since 1.0.2
-	 *
-	 * @uses current_user_can() To see if the current user can do something
-	 * @see BP_Group_Announcements::remove_groups()
-	 */
-	public function restore_groups() {
-		if ( ! bp_current_user_can( 'bp_moderate' ) )
-			remove_filter( 'bp_has_groups', '__return_false', 1, 1 );
-	}
+  /**
+   * Disable Reply By Email header injection for group announcements.
+   *
+   * @since 1.0.4
+   *
+   * @param bool $retval
+   * @param BP_Activity_Activity $activity
+   * @return bool
+   */
+  public function disable_rbe($retval, $activity)
+  {
+    $slug = bpga_get_slug();
 
-	/**
-	 * Disable Reply By Email header injection for group announcements.
-	 *
-	 * @since 1.0.4
-	 *
-	 * @param bool $retval
-	 * @param BP_Activity_Activity $activity
-	 * @return bool
-	 */
-	public function disable_rbe( $retval, $activity ) {
-		if ( ! bp_is_current_action( 'announcements' ) ) {
-			return $retval;
-		}
+    if (!bp_is_current_action($slug)) {
+      return $retval;
+    }
 
-		// not a group activity item? stop!
-		if ( $activity->component != 'groups' ) {
-			return $retval;
-		}
+    // not a group activity item? stop!
+    if ($activity->component != 'groups') {
+      return $retval;
+    }
 
-		// not an activity update? stop!
-		if ( $activity->type != 'activity_update' ) {
-			return $retval;
-		}
+    // not an activity update? stop!
+    if ($activity->type != 'activity_update') {
+      return $retval;
+    }
 
-		return true;
-	}
+    return true;
+  }
 
-	/**
-	 * Disable activity commenting for group announcements.
-	 *
-	 * @since 1.0.4
-	 *
-	 * @param bool $retval
-	 * @return bool
-	 */
-	public function disable_activity_comments( $retval ) {
-		if ( ! bp_is_current_action( 'announcements' ) ) {
-			return $retval;
-		}
+  /**
+   * Disable activity commenting for group announcements.
+   *
+   * @since 1.0.4
+   *
+   * @param bool $retval
+   * @return bool
+   */
+  public function disable_activity_comments($retval)
+  {
+    $slug = bpga_get_slug();
 
-		if ( ! bp_is_group() ) {
-			return $retval;
-		}
+    if (!bp_is_current_action($slug)) {
+      return $retval;
+    }
 
-		return false;
-	}
+    if (!bp_is_group()) {
+      return $retval;
+    }
+
+    return false;
+  }
 }
 
 /**
  * Return the Announcements slug
  */
-function bpga_get_slug() {
-	return apply_filters( 'bpga_get_slug', 'announcements' );
+function bpga_get_slug()
+{
+  return apply_filters('bpga_get_slug', 'announcements');
 }
 
 /**
@@ -316,19 +375,105 @@ function bpga_get_slug() {
  *
  * @since 1.0
  */
-function bpga_can_post_group_announcements() {
-	$can_post = false;
+function bpga_can_post_group_announcements()
+{
+  $can_post = false;
+  $group_id = bpga_get_group_id();
 
-	if ( bp_is_group() ) {
-		if ( bp_current_user_can( 'bp_moderate' ) ||
-		     bp_group_is_admin() ||
-		     bp_group_is_mod()
-		   )
-		{
-			$can_post = true;
-		}
-	}
+  if (!$group_id || !bpga_is_announcement_only($group_id)) {
+    return apply_filters('bpga_can_post_group_announcements', $can_post);
+  }
 
-	return apply_filters( 'bpga_can_post_group_announcements', $can_post );
+  if (bp_is_group()) {
+    if (bp_current_user_can('bp_moderate') || bp_group_is_admin() || bp_group_is_mod()) {
+      $can_post = true;
+    }
+  }
+
+  return apply_filters('bpga_can_post_group_announcements', $can_post);
 }
 
+/**
+ * Is the group for announcements only
+ *
+ * @since 1.0
+ */
+function bpga_is_announcement_only($group_id)
+{
+  $is_announcement = false;
+
+  if ($group_id) {
+    $is_announcement = (bool) groups_get_groupmeta($group_id, bpga_get_announcement_only_meta_key(), true);
+  }
+
+  return apply_filters('bpga_is_announcement_only', $is_announcement, $group_id);
+}
+
+/**
+ * Update the announcement-only meta flag for a group.
+ *
+ * @param int  $group_id Group ID.
+ * @param bool $is_announcement_only Whether the group is announcements only.
+ */
+function bpga_update_group_announcement_setting($group_id, $is_announcement_only)
+{
+  $group_id = (int) $group_id;
+
+  if (!$group_id) {
+    return;
+  }
+
+  if ($is_announcement_only) {
+    groups_update_groupmeta($group_id, bpga_get_announcement_only_meta_key(), 1);
+    return;
+  }
+
+  groups_delete_groupmeta($group_id, bpga_get_announcement_only_meta_key());
+}
+
+/**
+ * Determine the meta key used to store the announcement state.
+ *
+ * @return string
+ */
+function bpga_get_announcement_only_meta_key()
+{
+  return 'bpga_announcement_only';
+}
+
+/**
+ * Normalize a group identifier into a numeric ID.
+ *
+ * @param mixed $group Group object or ID.
+ * @return int
+ */
+function bpga_get_group_id($group = null)
+{
+  if (is_object($group)) {
+    if (class_exists('BP_Groups_Group') && $group instanceof BP_Groups_Group) {
+      return (int) $group->id;
+    }
+
+    if (isset($group->id)) {
+      return (int) $group->id;
+    }
+  }
+
+  if (is_numeric($group)) {
+    return (int) $group;
+  }
+
+  if (function_exists('bp_get_current_group_id')) {
+    $current_group_id = bp_get_current_group_id();
+    if ($current_group_id) {
+      return (int) $current_group_id;
+    }
+  }
+
+  $current_group = function_exists('groups_get_current_group') ? groups_get_current_group() : null;
+  if (!empty($current_group->id)) {
+    return (int) $current_group->id;
+  }
+
+  return 0;
+}
